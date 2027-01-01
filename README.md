@@ -11,7 +11,7 @@ mixsub is in early development and is not intended for general use.
 mixsub mix.wav element.wav residual.wav
 ```
 
-The inputs must be 32-bit float WAV files and the same length and sample rate.
+The inputs must be WAV files and the same length and sample rate.
 
 ## Development
 
