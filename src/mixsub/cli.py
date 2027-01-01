@@ -1,0 +1,46 @@
+import argparse
+import os
+import sys
+
+import av
+
+from mixsub import audio
+
+
+def subtract(mix_path: str, element_path: str, output_path: str) -> None:
+    if os.path.exists(output_path):
+        raise audio.AudioError(f"{output_path} already exists")
+
+    mix, mix_rate = audio.read(mix_path)
+    element, element_rate = audio.read(element_path)
+
+    if mix_rate != element_rate:
+        raise audio.AudioError(
+            f"{mix_path} and {element_path} have different sample rates "
+            f"({mix_rate} Hz, {element_rate} Hz)"
+        )
+    if len(mix) != len(element):
+        raise audio.AudioError(
+            f"{mix_path} and {element_path} are different lengths "
+            f"({len(mix)} samples, {len(element)} samples)"
+        )
+
+    audio.write(output_path, mix - element, mix_rate)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="mixsub",
+        description=(
+            "Subtract an official instrumental, acapella, or stems from a full mix."
+        ),
+    )
+    parser.add_argument("mix", help="The mix")
+    parser.add_argument("element", help="The element of the mix")
+    parser.add_argument("residual", help="The mix without the element")
+    args = parser.parse_args()
+
+    try:
+        subtract(args.mix, args.element, args.residual)
+    except (audio.AudioError, OSError, av.FFmpegError) as error:
+        sys.exit(str(error))

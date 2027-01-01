@@ -1,0 +1,118 @@
+import struct
+
+import numpy as np
+import pytest
+
+from mixsub import audio
+from mixsub.cli import main
+
+
+def wav_bytes(samples=(0.5,), *, format_tag=3, bits=32, channels=1, rate=44100):
+    data = np.asarray(samples, dtype="<f4").tobytes()
+    block = channels * bits // 8
+    fmt = struct.pack("<HHIIHH", format_tag, channels, rate, rate * block, block, bits)
+    return riff_bytes((b"fmt ", fmt), (b"data", data))
+
+
+def riff_bytes(*chunks):
+    body = b"WAVE" + b"".join(
+        name + struct.pack("<I", len(data)) + data for name, data in chunks
+    )
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def run(mix, element):
+        (tmp_path / "mix.wav").write_bytes(mix)
+        (tmp_path / "element.wav").write_bytes(element)
+        monkeypatch.setattr("sys.argv", ["mixsub", "mix.wav", "element.wav", "out.wav"])
+        main()
+
+    return run
+
+
+def assert_fails(run, mix, element, message):
+    with pytest.raises(SystemExit) as error:
+        run(mix, element)
+    # Python prints a string exit code to stderr and exits with code 1.
+    assert error.value.code == message
+
+
+def test_subtracts_exactly(run):
+    # Longer than one chunk, with results beyond +/-1.0.
+    rng = np.random.default_rng(0)
+    mix = rng.uniform(-2, 2, 150_001).astype(np.float32)
+    element = rng.uniform(-2, 2, 150_001).astype(np.float32)
+
+    run(wav_bytes(mix, rate=48000), wav_bytes(element, rate=48000))
+
+    samples, rate = audio.read("out.wav")
+    assert rate == 48000
+    assert samples.dtype == np.float32
+    np.testing.assert_array_equal(samples, mix - element)
+
+
+def test_ignores_metadata(run):
+    plain = wav_bytes([0.75, 0.5])
+    info = b"INFOINAM" + struct.pack("<I", 4) + b"abc\0"
+    body = plain[8:] + b"LIST" + struct.pack("<I", len(info)) + info
+    run(b"RIFF" + struct.pack("<I", len(body)) + body, wav_bytes([0.25, 0.5]))
+    np.testing.assert_array_equal(audio.read("out.wav")[0], [0.5, 0.0])
+
+
+@pytest.mark.parametrize(
+    ("bad", "message"),
+    [
+        (b"", "is not a RIFF WAV file"),
+        (b"RF64" + wav_bytes()[4:], "is not a RIFF WAV file"),
+        (b"RIFF\0\0\0\0AVI ", "is not a RIFF WAV file"),
+        (wav_bytes(format_tag=1, bits=16), "is not 32-bit float"),
+        (wav_bytes(format_tag=1), "is not 32-bit float"),
+        (wav_bytes([0.5, 0.5], bits=64), "is not 32-bit float"),
+        (wav_bytes(channels=0), "has 0 channels"),
+        (wav_bytes([0.5, 0.5], channels=2), "has more than 1 channel"),
+        (wav_bytes([]), "is 0 samples long"),
+    ],
+)
+def test_rejects_invalid_input(run, tmp_path, bad, message):
+    assert_fails(run, bad, wav_bytes(), f"mix.wav {message}")
+    assert_fails(run, wav_bytes(), bad, f"element.wav {message}")
+    assert not (tmp_path / "out.wav").exists()
+
+
+def test_rejects_different_sample_rates(run, tmp_path):
+    assert_fails(
+        run,
+        wav_bytes(rate=44100),
+        wav_bytes(rate=48000),
+        "mix.wav and element.wav have different sample rates (44100 Hz, 48000 Hz)",
+    )
+    assert not (tmp_path / "out.wav").exists()
+
+
+def test_rejects_different_lengths(run, tmp_path):
+    assert_fails(
+        run,
+        wav_bytes([0.5]),
+        wav_bytes([0.5, 0.5]),
+        "mix.wav and element.wav are different lengths (1 samples, 2 samples)",
+    )
+    assert not (tmp_path / "out.wav").exists()
+
+
+def test_keeps_existing_output(run, tmp_path):
+    (tmp_path / "out.wav").write_bytes(b"keep")
+    assert_fails(run, wav_bytes(), wav_bytes(), "out.wav already exists")
+    assert (tmp_path / "out.wav").read_bytes() == b"keep"
+
+
+def test_missing_input(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["mixsub", "a.wav", "b.wav", "out.wav"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert "a.wav" in error.value.code
+    assert not (tmp_path / "out.wav").exists()

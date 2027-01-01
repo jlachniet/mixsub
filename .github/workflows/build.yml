@@ -1,0 +1,104 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15.3"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e . --group dev
+      - run: ruff check
+      - run: ruff format --check
+      - run: pytest
+
+  licensing:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: "3.15.3"
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: licensing
+          key: licensing-${{ steps.python.outputs.python-version }}-${{ hashFiles('scripts/collect_licensing.py') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          python scripts/collect_licensing.py
+      - run: git archive --prefix=mixsub/ -o mixsub-source.tar.gz HEAD
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mixsub-source
+          path: |
+            mixsub-source.tar.gz
+            licensing/source
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licenses
+          path: licensing/licenses
+          if-no-files-found: error
+
+  build:
+    needs: [check, licensing]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64, args: '--add-binary "$pythonLocation/abi3t-compat/python3t.dll:."' }
+          - { os: macos-latest, name: macos-universal, args: --target-arch universal2 }
+          - { os: ubuntu-24.04, name: linux-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15.3"
+      - if: runner.os == 'macOS'
+        run: |
+          python -m pip install delocate
+          dependencies=$(python -c "import tomllib; print(*tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'])")
+          for arch in arm64 x86_64; do
+            python -m pip download $dependencies --no-deps --only-binary=:all: --platform macosx_14_0_$arch -d wheels/$arch
+          done
+          for package in av numpy; do
+            delocate-merge wheels/arm64/$package-*.whl wheels/x86_64/$package-*.whl -w wheels/universal2
+          done
+          python -m pip install wheels/universal2/*.whl
+      - run: python -m pip install . pyinstaller
+      - run: pyinstaller --onefile --name mixsub --exclude-module readline --exclude-module typing_extensions ${{ matrix.args }} src/mixsub/__main__.py
+      - run: ./dist/mixsub --help
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: dist/licenses
+      - run: |
+          cp LICENSE dist
+          echo "The source code for this program is available at: https://github.com/jlachniet/mixsub" > dist/SOURCE.txt
+          packages=$(python -c 'import sysconfig; print(sysconfig.get_path("platlib"))')
+          cp -r "$packages"/numpy-*.dist-info/licenses dist/licenses/numpy
+          cp -r "$packages"/pyinstaller-*.dist-info/licenses dist/licenses/pyinstaller
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mixsub-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
