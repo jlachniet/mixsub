@@ -12,8 +12,8 @@ class AudioError(Exception):
 def read(path: str) -> tuple[np.ndarray, int, av.AudioLayout]:
     """Read a 32-bit float WAV.
 
-    Returns an array of shape (samples, channels), the sample rate, and the
-    channel layout.
+    Returns a 64-bit float array of shape (samples, channels), the sample
+    rate, and the channel layout.
     """
     # FFmpeg also reads RF64 files as "wav", so check the header directly.
     with open(path, "rb") as file:
@@ -44,7 +44,8 @@ def read(path: str) -> tuple[np.ndarray, int, av.AudioLayout]:
 
     if not frames:
         raise AudioError(f"{path} is 0 samples long")
-    return np.concatenate(frames), sample_rate, layout
+    # Process in 64-bit so that rounding errors don't build up across steps.
+    return np.concatenate(frames, dtype=np.float64), sample_rate, layout
 
 
 def write(
@@ -54,7 +55,7 @@ def write(
     with av.open(path, "w", format="wav") as container:
         stream = container.add_stream("pcm_f32le", rate=sample_rate, layout=layout)
         for start in range(0, len(samples), CHUNK_SAMPLES):
-            chunk = samples[start : start + CHUNK_SAMPLES]
+            chunk = samples[start : start + CHUNK_SAMPLES].astype(np.float32)
             frame = av.AudioFrame.from_ndarray(
                 chunk.reshape(1, -1), format="flt", layout=layout
             )

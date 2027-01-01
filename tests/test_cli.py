@@ -67,7 +67,7 @@ def test_subtracts_exactly(run, mix_channels, element_channels):
 
     samples, rate, _ = audio.read("out.wav")
     assert rate == 48000
-    assert samples.dtype == np.float32
+    assert samples.dtype == np.float64
     assert samples.shape == (150_001, mix_channels)
     np.testing.assert_array_equal(samples, mix - element)
 
