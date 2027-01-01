@@ -13,6 +13,8 @@ def count(number: int, noun: str) -> str:
 
 
 def subtract(mix_path: str, element_path: str, output_path: str) -> None:
+    if not output_path.lower().endswith(".wav"):
+        raise audio.AudioError(f"{output_path} does not end with .wav")
     if os.path.exists(output_path):
         raise audio.AudioError(f"{output_path} already exists")
 

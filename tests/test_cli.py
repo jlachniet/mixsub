@@ -25,18 +25,18 @@ def riff_bytes(*chunks):
 def run(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
-    def run(mix, element):
+    def run(mix, element, output="out.wav"):
         (tmp_path / "mix.wav").write_bytes(mix)
         (tmp_path / "element.wav").write_bytes(element)
-        monkeypatch.setattr("sys.argv", ["mixsub", "mix.wav", "element.wav", "out.wav"])
+        monkeypatch.setattr("sys.argv", ["mixsub", "mix.wav", "element.wav", output])
         main()
 
     return run
 
 
-def assert_fails(run, mix, element, message):
+def assert_fails(run, mix, element, message, **kwargs):
     with pytest.raises(SystemExit) as error:
-        run(mix, element)
+        run(mix, element, **kwargs)
     # Python prints a string exit code to stderr and exits with code 1.
     assert error.value.code == message
 
@@ -121,6 +121,18 @@ def test_rejects_different_lengths(run, tmp_path):
         "mix.wav and element.wav are different lengths (1 sample, 2 samples)",
     )
     assert not (tmp_path / "out.wav").exists()
+
+
+@pytest.mark.parametrize("output", ["out", "out.flac", "out.wavas", "outwav"])
+def test_rejects_wrong_output_extension(run, tmp_path, output):
+    message = f"{output} does not end with .wav"
+    assert_fails(run, wav_bytes(), wav_bytes(), message, output=output)
+    assert not (tmp_path / output).exists()
+
+
+def test_accepts_uppercase_output_extension(run):
+    run(wav_bytes([0.75]), wav_bytes([0.25]), output="OUT.WAV")
+    np.testing.assert_array_equal(audio.read("OUT.WAV")[0], [[0.5]])
 
 
 def test_keeps_existing_output(run, tmp_path):
