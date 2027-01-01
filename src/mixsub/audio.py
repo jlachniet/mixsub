@@ -9,7 +9,9 @@ CHUNK_SAMPLES = 65536
 FULL_SCALE = {
     "pcm_s16le": 2**15,
     "pcm_s24le": 2**31,
+    "pcm_s32le": 2**31,
     "pcm_f32le": 1,
+    "pcm_f64le": 1,
 }
 
 
@@ -18,7 +20,7 @@ class AudioError(Exception):
 
 
 def read(path: str) -> tuple[np.ndarray, int, av.AudioLayout]:
-    """Read a 16-bit, 24-bit, or 32-bit float WAV or RF64 file.
+    """Read a WAV or RF64 file with one of the supported codecs.
 
     Returns a 64-bit float array of shape (samples, channels), the sample
     rate, and the channel layout.

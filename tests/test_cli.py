@@ -10,12 +10,12 @@ from mixsub.cli import main
 def wav_bytes(
     samples=(0.5,), *, format_tag=3, bits=32, channels=1, rate=44100, mask=None
 ):
-    if format_tag == 1 and bits in (16, 24):
+    if format_tag == 1 and bits in (16, 24, 32):
         integers = np.asarray(np.multiply(samples, 2 ** (bits - 1)), dtype="<i4")
         # Keep the low bytes of each sample.
         data = integers.reshape(-1, 1).view(np.uint8)[:, : bits // 8].tobytes()
     else:
-        data = np.asarray(samples, dtype="<f4").tobytes()
+        data = np.asarray(samples, dtype="<f8" if bits == 64 else "<f4").tobytes()
     block = channels * bits // 8
     fmt = struct.pack("<HHIIHH", format_tag, channels, rate, rate * block, block, bits)
     if mask is not None:
@@ -96,7 +96,7 @@ def test_mono_mix_with_identical_element_channels(run):
     np.testing.assert_array_equal(audio.read("out.wav")[0], [[0.5], [0.0]])
 
 
-@pytest.mark.parametrize("bits", [16, 24])
+@pytest.mark.parametrize("bits", [16, 24, 32])
 @pytest.mark.parametrize("mask", [None, 0x4])
 def test_reads_integer_samples(tmp_path, bits, mask):
     step = 2.0 ** (1 - bits)
@@ -108,6 +108,15 @@ def test_reads_integer_samples(tmp_path, bits, mask):
     np.testing.assert_array_equal(samples[:, 0], expected)
 
 
+def test_reads_64_bit_float_samples(tmp_path):
+    # These can't be represented exactly in 32-bit float.
+    expected = [0.1, -1.7, 1 + 2**-52]
+    path = tmp_path / "in.wav"
+    path.write_bytes(wav_bytes(expected, bits=64))
+    samples, _, _ = audio.read(str(path))
+    np.testing.assert_array_equal(samples[:, 0], expected)
+
+
 def test_mixed_sample_formats(run):
     run(
         wav_bytes([0.75, -1], format_tag=1, bits=24),
@@ -116,7 +125,9 @@ def test_mixed_sample_formats(run):
     np.testing.assert_array_equal(audio.read("out.wav")[0], [[0.5], [-1.5]])
 
 
-@pytest.mark.parametrize(("format_tag", "bits"), [(1, 16), (1, 24), (3, 32)])
+@pytest.mark.parametrize(
+    ("format_tag", "bits"), [(1, 16), (1, 24), (1, 32), (3, 32), (3, 64)]
+)
 def test_rf64_input(run, tmp_path, format_tag, bits):
     mix = wav_bytes([0.75, 0.5], format_tag=format_tag, bits=bits)
     run(rf64_bytes(mix), wav_bytes([0.25, 0.5]))
@@ -182,11 +193,6 @@ def test_ignores_metadata(run):
         (b"RIFX" + wav_bytes()[4:], "is not a WAV file"),
         (b"RIFF\0\0\0\0AVI ", "is not a WAV file"),
         (wav_bytes(format_tag=1, bits=8), "has an unsupported sample format (pcm_u8)"),
-        (wav_bytes(format_tag=1), "has an unsupported sample format (pcm_s32le)"),
-        (
-            wav_bytes([0.5, 0.5], bits=64),
-            "has an unsupported sample format (pcm_f64le)",
-        ),
         (wav_bytes(channels=0), "has 0 channels"),
         (wav_bytes([]), "is 0 samples long"),
     ],
