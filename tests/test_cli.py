@@ -41,18 +41,38 @@ def assert_fails(run, mix, element, message):
     assert error.value.code == message
 
 
-def test_subtracts_exactly(run):
+@pytest.mark.parametrize(("mix_channels", "element_channels"), [(1, 1), (2, 1), (2, 2)])
+def test_subtracts_exactly(run, mix_channels, element_channels):
     # Longer than one chunk, with results beyond +/-1.0.
     rng = np.random.default_rng(0)
-    mix = rng.uniform(-2, 2, 150_001).astype(np.float32)
-    element = rng.uniform(-2, 2, 150_001).astype(np.float32)
+    mix = rng.uniform(-2, 2, (150_001, mix_channels)).astype(np.float32)
+    element = rng.uniform(-2, 2, (150_001, element_channels)).astype(np.float32)
 
-    run(wav_bytes(mix, rate=48000), wav_bytes(element, rate=48000))
+    run(
+        wav_bytes(mix, channels=mix_channels, rate=48000),
+        wav_bytes(element, channels=element_channels, rate=48000),
+    )
 
     samples, rate = audio.read("out.wav")
     assert rate == 48000
     assert samples.dtype == np.float32
+    assert samples.shape == (150_001, mix_channels)
     np.testing.assert_array_equal(samples, mix - element)
+
+
+def test_mono_mix_with_identical_element_channels(run):
+    run(wav_bytes([0.75, 0.5]), wav_bytes([0.25, 0.25, 0.5, 0.5], channels=2))
+    np.testing.assert_array_equal(audio.read("out.wav")[0], [[0.5], [0.0]])
+
+
+def test_rejects_mono_mix_with_stereo_element(run, tmp_path):
+    assert_fails(
+        run,
+        wav_bytes([0.75, 0.5]),
+        wav_bytes([0.25, 0.25, 0.5, 0.25], channels=2),
+        "mix.wav has fewer channels than element.wav (1 channel, 2 channels)",
+    )
+    assert not (tmp_path / "out.wav").exists()
 
 
 def test_ignores_metadata(run):
@@ -60,7 +80,7 @@ def test_ignores_metadata(run):
     info = b"INFOINAM" + struct.pack("<I", 4) + b"abc\0"
     body = plain[8:] + b"LIST" + struct.pack("<I", len(info)) + info
     run(b"RIFF" + struct.pack("<I", len(body)) + body, wav_bytes([0.25, 0.5]))
-    np.testing.assert_array_equal(audio.read("out.wav")[0], [0.5, 0.0])
+    np.testing.assert_array_equal(audio.read("out.wav")[0], [[0.5], [0.0]])
 
 
 @pytest.mark.parametrize(
@@ -73,7 +93,7 @@ def test_ignores_metadata(run):
         (wav_bytes(format_tag=1), "is not 32-bit float"),
         (wav_bytes([0.5, 0.5], bits=64), "is not 32-bit float"),
         (wav_bytes(channels=0), "has 0 channels"),
-        (wav_bytes([0.5, 0.5], channels=2), "has more than 1 channel"),
+        (wav_bytes([0.5] * 3, channels=3), "has more than 2 channels"),
         (wav_bytes([]), "is 0 samples long"),
     ],
 )
@@ -98,7 +118,7 @@ def test_rejects_different_lengths(run, tmp_path):
         run,
         wav_bytes([0.5]),
         wav_bytes([0.5, 0.5]),
-        "mix.wav and element.wav are different lengths (1 samples, 2 samples)",
+        "mix.wav and element.wav are different lengths (1 sample, 2 samples)",
     )
     assert not (tmp_path / "out.wav").exists()
 

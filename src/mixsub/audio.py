@@ -10,7 +10,10 @@ class AudioError(Exception):
 
 
 def read(path: str) -> tuple[np.ndarray, int]:
-    """Read a mono 32-bit float WAV, returning its samples and sample rate."""
+    """Read a mono or stereo 32-bit float WAV.
+
+    Returns an array of shape (samples, channels), and the sample rate.
+    """
     # FFmpeg also reads RF64 files as "wav", so check the header directly.
     with open(path, "rb") as file:
         header = file.read(12)
@@ -29,11 +32,15 @@ def read(path: str) -> tuple[np.ndarray, int]:
             raise AudioError(f"{path} is not 32-bit float")
         if codec.channels == 0:
             raise AudioError(f"{path} has 0 channels")
-        if codec.channels > 1:
-            raise AudioError(f"{path} has more than 1 channel")
+        if codec.channels > 2:
+            raise AudioError(f"{path} has more than 2 channels")
 
         sample_rate = codec.sample_rate
-        frames = [frame.to_ndarray()[0] for frame in container.decode(streams[0])]
+        # The samples of each channel are interleaved.
+        frames = [
+            frame.to_ndarray().reshape(-1, codec.channels)
+            for frame in container.decode(streams[0])
+        ]
 
     if not frames:
         raise AudioError(f"{path} is 0 samples long")
@@ -41,13 +48,14 @@ def read(path: str) -> tuple[np.ndarray, int]:
 
 
 def write(path: str, samples: np.ndarray, sample_rate: int) -> None:
-    """Write samples to a mono 32-bit float WAV."""
+    """Write an array of shape (samples, channels) to a 32-bit float WAV."""
+    layout = "mono" if samples.shape[1] == 1 else "stereo"
     with av.open(path, "w", format="wav") as container:
-        stream = container.add_stream("pcm_f32le", rate=sample_rate, layout="mono")
+        stream = container.add_stream("pcm_f32le", rate=sample_rate, layout=layout)
         for start in range(0, len(samples), CHUNK_SAMPLES):
             chunk = samples[start : start + CHUNK_SAMPLES]
             frame = av.AudioFrame.from_ndarray(
-                chunk.reshape(1, -1), format="flt", layout="mono"
+                chunk.reshape(1, -1), format="flt", layout=layout
             )
             frame.sample_rate = sample_rate
             frame.pts = start

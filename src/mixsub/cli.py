@@ -3,8 +3,13 @@ import os
 import sys
 
 import av
+import numpy as np
 
 from mixsub import audio
+
+
+def count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 def subtract(mix_path: str, element_path: str, output_path: str) -> None:
@@ -22,8 +27,17 @@ def subtract(mix_path: str, element_path: str, output_path: str) -> None:
     if len(mix) != len(element):
         raise audio.AudioError(
             f"{mix_path} and {element_path} are different lengths "
-            f"({len(mix)} samples, {len(element)} samples)"
+            f"({count(len(mix), 'sample')}, {count(len(element), 'sample')})"
         )
+    if mix.shape[1] < element.shape[1]:
+        # There are several ways to downmix to mono, and we can't tell which one
+        # the mix used, so only accept stereo elements with identical channels.
+        if not np.array_equal(element[:, 0], element[:, 1]):
+            raise audio.AudioError(
+                f"{mix_path} has fewer channels than {element_path} "
+                "(1 channel, 2 channels)"
+            )
+        element = element[:, :1]
 
     audio.write(output_path, mix - element, mix_rate)
 
