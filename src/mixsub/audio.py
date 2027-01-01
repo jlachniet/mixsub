@@ -9,10 +9,11 @@ class AudioError(Exception):
     pass
 
 
-def read(path: str) -> tuple[np.ndarray, int]:
-    """Read a mono or stereo 32-bit float WAV.
+def read(path: str) -> tuple[np.ndarray, int, av.AudioLayout]:
+    """Read a 32-bit float WAV.
 
-    Returns an array of shape (samples, channels), and the sample rate.
+    Returns an array of shape (samples, channels), the sample rate, and the
+    channel layout.
     """
     # FFmpeg also reads RF64 files as "wav", so check the header directly.
     with open(path, "rb") as file:
@@ -32,10 +33,9 @@ def read(path: str) -> tuple[np.ndarray, int]:
             raise AudioError(f"{path} is not 32-bit float")
         if codec.channels == 0:
             raise AudioError(f"{path} has 0 channels")
-        if codec.channels > 2:
-            raise AudioError(f"{path} has more than 2 channels")
 
         sample_rate = codec.sample_rate
+        layout = codec.layout
         # The samples of each channel are interleaved.
         frames = [
             frame.to_ndarray().reshape(-1, codec.channels)
@@ -44,12 +44,13 @@ def read(path: str) -> tuple[np.ndarray, int]:
 
     if not frames:
         raise AudioError(f"{path} is 0 samples long")
-    return np.concatenate(frames), sample_rate
+    return np.concatenate(frames), sample_rate, layout
 
 
-def write(path: str, samples: np.ndarray, sample_rate: int) -> None:
+def write(
+    path: str, samples: np.ndarray, sample_rate: int, layout: av.AudioLayout
+) -> None:
     """Write an array of shape (samples, channels) to a 32-bit float WAV."""
-    layout = "mono" if samples.shape[1] == 1 else "stereo"
     with av.open(path, "w", format="wav") as container:
         stream = container.add_stream("pcm_f32le", rate=sample_rate, layout=layout)
         for start in range(0, len(samples), CHUNK_SAMPLES):

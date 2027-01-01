@@ -18,8 +18,8 @@ def subtract(mix_path: str, element_path: str, output_path: str) -> None:
     if os.path.exists(output_path):
         raise audio.AudioError(f"{output_path} already exists")
 
-    mix, mix_rate = audio.read(mix_path)
-    element, element_rate = audio.read(element_path)
+    mix, mix_rate, mix_layout = audio.read(mix_path)
+    element, element_rate, _ = audio.read(element_path)
 
     if mix_rate != element_rate:
         raise audio.AudioError(
@@ -31,17 +31,27 @@ def subtract(mix_path: str, element_path: str, output_path: str) -> None:
             f"{mix_path} and {element_path} are different lengths "
             f"({count(len(mix), 'sample')}, {count(len(element), 'sample')})"
         )
-    if mix.shape[1] < element.shape[1]:
-        # There are several ways to downmix to mono, and we can't tell which one
-        # the mix used, so only accept stereo elements with identical channels.
-        if not np.array_equal(element[:, 0], element[:, 1]):
-            raise audio.AudioError(
-                f"{mix_path} has fewer channels than {element_path} "
-                "(1 channel, 2 channels)"
-            )
-        element = element[:, :1]
 
-    audio.write(output_path, mix - element, mix_rate)
+    # There are several ways to downmix to mono, and we can't tell which one the
+    # mix used, so only accept stereo elements with identical channels.
+    if (
+        mix.shape[1] == 1
+        and element.shape[1] == 2
+        and np.array_equal(element[:, 0], element[:, 1])
+    ):
+        element = element[:, :1]
+    # A mono element is subtracted from both channels of a stereo mix. Beyond
+    # stereo, we can't tell which channels the element would be in.
+    mono_from_stereo = mix.shape[1] == 2 and element.shape[1] == 1
+    if mix.shape[1] != element.shape[1] and not mono_from_stereo:
+        raise audio.AudioError(
+            f"{mix_path} and {element_path} have different numbers of channels "
+            f"({count(mix.shape[1], 'channel')}, {count(element.shape[1], 'channel')})"
+        )
+
+    # The layouts aren't compared, because files from different sources can have
+    # different layouts set for the same channels.
+    audio.write(output_path, mix - element, mix_rate, mix_layout)
 
 
 def main() -> None:

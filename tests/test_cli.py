@@ -7,10 +7,19 @@ from mixsub import audio
 from mixsub.cli import main
 
 
-def wav_bytes(samples=(0.5,), *, format_tag=3, bits=32, channels=1, rate=44100):
+def wav_bytes(
+    samples=(0.5,), *, format_tag=3, bits=32, channels=1, rate=44100, mask=None
+):
     data = np.asarray(samples, dtype="<f4").tobytes()
     block = channels * bits // 8
     fmt = struct.pack("<HHIIHH", format_tag, channels, rate, rate * block, block, bits)
+    if mask is not None:
+        # Change the format to WAVE_FORMAT_EXTENSIBLE, which has a channel mask.
+        guid = struct.pack("<H", format_tag) + bytes.fromhex(
+            "000000001000800000aa00389b71"
+        )
+        fmt = struct.pack("<H", 0xFFFE) + fmt[2:]
+        fmt += struct.pack("<HHI", 22, bits, mask) + guid
     return riff_bytes((b"fmt ", fmt), (b"data", data))
 
 
@@ -41,7 +50,10 @@ def assert_fails(run, mix, element, message, **kwargs):
     assert error.value.code == message
 
 
-@pytest.mark.parametrize(("mix_channels", "element_channels"), [(1, 1), (2, 1), (2, 2)])
+@pytest.mark.parametrize(
+    ("mix_channels", "element_channels"),
+    [(1, 1), (2, 1), (2, 2), (3, 3), (6, 6), (8, 8)],
+)
 def test_subtracts_exactly(run, mix_channels, element_channels):
     # Longer than one chunk, with results beyond +/-1.0.
     rng = np.random.default_rng(0)
@@ -53,7 +65,7 @@ def test_subtracts_exactly(run, mix_channels, element_channels):
         wav_bytes(element, channels=element_channels, rate=48000),
     )
 
-    samples, rate = audio.read("out.wav")
+    samples, rate, _ = audio.read("out.wav")
     assert rate == 48000
     assert samples.dtype == np.float32
     assert samples.shape == (150_001, mix_channels)
@@ -65,12 +77,44 @@ def test_mono_mix_with_identical_element_channels(run):
     np.testing.assert_array_equal(audio.read("out.wav")[0], [[0.5], [0.0]])
 
 
-def test_rejects_mono_mix_with_stereo_element(run, tmp_path):
+@pytest.mark.parametrize(
+    ("mix_mask", "element_mask", "layout"),
+    [
+        (0x3F, 0x60F, "5.1"),
+        (0x60F, 0x3F, "5.1(side)"),
+        (0x3F, None, "5.1"),
+        (None, 0x3F, "6 channels"),
+    ],
+)
+def test_uses_layout_of_mix(run, mix_mask, element_mask, layout):
+    run(
+        wav_bytes([0.75] * 6, channels=6, mask=mix_mask),
+        wav_bytes([0.25] * 6, channels=6, mask=element_mask),
+    )
+    samples, _, out_layout = audio.read("out.wav")
+    np.testing.assert_array_equal(samples, [[0.5] * 6])
+    assert out_layout.name == layout
+
+
+@pytest.mark.parametrize(
+    ("mix_channels", "element_channels", "counts"),
+    [
+        (1, 2, "1 channel, 2 channels"),
+        (1, 6, "1 channel, 6 channels"),
+        (2, 6, "2 channels, 6 channels"),
+        (6, 1, "6 channels, 1 channel"),
+        (6, 2, "6 channels, 2 channels"),
+        (6, 8, "6 channels, 8 channels"),
+    ],
+)
+def test_rejects_different_channel_counts(
+    run, tmp_path, mix_channels, element_channels, counts
+):
     assert_fails(
         run,
-        wav_bytes([0.75, 0.5]),
-        wav_bytes([0.25, 0.25, 0.5, 0.25], channels=2),
-        "mix.wav has fewer channels than element.wav (1 channel, 2 channels)",
+        wav_bytes(np.arange(mix_channels), channels=mix_channels),
+        wav_bytes(np.arange(element_channels), channels=element_channels),
+        f"mix.wav and element.wav have different numbers of channels ({counts})",
     )
     assert not (tmp_path / "out.wav").exists()
 
@@ -93,7 +137,6 @@ def test_ignores_metadata(run):
         (wav_bytes(format_tag=1), "is not 32-bit float"),
         (wav_bytes([0.5, 0.5], bits=64), "is not 32-bit float"),
         (wav_bytes(channels=0), "has 0 channels"),
-        (wav_bytes([0.5] * 3, channels=3), "has more than 2 channels"),
         (wav_bytes([]), "is 0 samples long"),
     ],
 )
